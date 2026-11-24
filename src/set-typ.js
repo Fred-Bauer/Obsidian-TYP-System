@@ -1,4 +1,4 @@
-const { Notice } = require("obsidian");
+const { Notice, getFrontMatterInfo, parseYaml } = require("obsidian");
 const { editFrontmatter, editFrontmatterText } = require("./frontmatter-text");
 const { normalizeGlobalOrder, computeSortedKeys, orderedDefaultKeys } = require("./frontmatter-sort");
 const { typKeyOf, TYP_PROPERTY, SUBTYP_PROPERTY } = require("./typ-index");
@@ -104,12 +104,19 @@ async function openTemplaterRun(app, file) {
 //   - a plain object fills the shortcut's property from its entry and other
 //     properties of the TYP (floating ones included) that are still empty
 //   - null/"" returned on purpose (ESC in a picker) leaves the property empty
-// ctx = { typ, subtyp, key, values, after, args }; after(fn) queues an action
-// for after the write.
+// ctx = { typ, subtyp, key, values, after, args, discard }; after(fn) queues an
+// action for after the write; discard() marks the note as not wanted (a new
+// note is then trashed after the after-actions if it is still untouched - see
+// discardIfUntouched; elsewhere it does nothing).
 //
-// Returns { afterActions, run }: run is the open Templater run (or null) for
-// the caller to end after the write.
+// Returns { afterActions, run, discarded }: run is the open Templater run (or
+// null) for the caller to end after the write; discarded() whether a script
+// called discard().
 async function resolveScriptShortcuts(plugin, file, { typ, subtyp, values, allowedKeys, existing }) {
+  let discardCalled = false;
+  const discard = () => {
+    discardCalled = true;
+  };
   const { app } = plugin;
   const shortcuts = plugin.getTypShortcuts(typ, { subtyp });
   const afterActions = [];
@@ -142,7 +149,7 @@ async function resolveScriptShortcuts(plugin, file, { typ, subtyp, values, allow
     } else {
       try {
         const after = (fn) => afterActions.push({ name, fn });
-        const ctx = { typ, subtyp, key, values, after, args: shortcut.args };
+        const ctx = { typ, subtyp, key, values, after, args: shortcut.args, discard };
         const args = plugin.resolveShortcutArgs(shortcut.params, shortcut.args, { newFile: file, ctx, key });
         result = await script(run.tp, ...args);
       } catch (error) {
@@ -170,7 +177,7 @@ async function resolveScriptShortcuts(plugin, file, { typ, subtyp, values, allow
   if (withoutTemplater.length > 0) {
     new Notice(`Script shortcuts need Templater – fallback values used for: ${withoutTemplater.join(", ")}.`);
   }
-  return { afterActions, run: run ?? null };
+  return { afterActions, run: run ?? null, discarded: () => discardCalled };
 }
 
 /* ------------------------------------------------------------
@@ -226,17 +233,47 @@ function applyTyp(plugin, doc, { typ, subtyp, values, globalOrder }) {
   if (!sorted.every((key, i) => key === keys[i])) doc.reorder(sorted);
 }
 
+// A note a shortcut script discarded (ctx.discard - Databridge's script after
+// ESC, or when the record already had another note): moved to the trash
+// (Obsidian's "Deleted files" setting) if it is still untouched - it exists, its
+// body is blank, and every property is TYP/SUBTYP, empty, or the value TYP
+// wrote (`values`). Resolves true when it was trashed.
+async function discardIfUntouched(app, file, values) {
+  if (!app.vault.getAbstractFileByPath(file.path)) return false;
+  const text = await app.vault.read(file);
+  const info = getFrontMatterInfo(text);
+  if (text.slice(info.exists ? info.contentStart : 0).trim() !== "") return false;
+  let frontmatter = {};
+  if (info.exists) {
+    try {
+      frontmatter = parseYaml(info.frontmatter) ?? {};
+    } catch {
+      return false;
+    }
+  }
+  const blank = (value) => !hasValue(value) || (Array.isArray(value) && value.every((v) => !hasValue(v)));
+  for (const [key, value] of Object.entries(frontmatter)) {
+    const lower = key.toLowerCase();
+    if (lower === TYP_PROPERTY.toLowerCase() || lower === SUBTYP_PROPERTY.toLowerCase() || blank(value)) continue;
+    if (JSON.stringify(valueOf(values, key)) !== JSON.stringify(value)) return false;
+  }
+  await app.fileManager.trashFile(file);
+  return true;
+}
+
 // Sets TYP (and Subtyp, or none) of `file` with its TYP-Frontmatter. Resolves
 // to the status of the write: "changed", "unchanged" or "skipped" (the
 // frontmatter couldn't be changed without losing comments - nothing written,
-// the queued after-actions don't run).
-async function setTypOfFile(plugin, file, { typ, subtyp = null }) {
+// the queued after-actions don't run); "discarded" - `discardable` (a note
+// "New note with TYP" just created) and a script discarded it, trashed after the
+// after-actions (discardIfUntouched).
+async function setTypOfFile(plugin, file, { typ, subtyp = null }, { discardable = false } = {}) {
   const { app } = plugin;
   const values = plugin.getTypDefaults(typ, { file, subtyp });
   const allowedKeys = new Set(Object.keys(plugin.getTypDefaults(typ, { includeFloating: true, file, subtyp })));
   const existing = app.metadataCache.getFileCache(file)?.frontmatter ?? {};
 
-  const { afterActions, run } = await resolveScriptShortcuts(plugin, file, { typ, subtyp, values, allowedKeys, existing });
+  const { afterActions, run, discarded } = await resolveScriptShortcuts(plugin, file, { typ, subtyp, values, allowedKeys, existing });
   try {
     // Read after the scripts: one of them may have waited for input for a while.
     const globalOrder = normalizeGlobalOrder(plugin.settings.globalPropertyOrder);
@@ -253,6 +290,7 @@ async function setTypOfFile(plugin, file, { typ, subtyp = null }) {
         new Notice(`After-action of Templater script "${name}" failed: ${error?.message ?? error}`);
       }
     }
+    if (discardable && discarded() && (await discardIfUntouched(app, file, values))) return "discarded";
     return status;
   } finally {
     await run?.end();
@@ -310,16 +348,20 @@ async function createNoteWithTyp(plugin) {
   const createdPath = file.path;
 
   try {
-    const status = await setTypOfFile(plugin, file, choice);
+    const status = await setTypOfFile(plugin, file, choice, { discardable: true });
     if (status === "skipped") skippedNotice(file);
   } finally {
     // Opened even if something failed: the note exists either way. With its
     // title selected for renaming only while it is still the "Untitled" just
     // created - an after-action (Databridge filling it from a record) may
-    // already have given it its name and folder.
-    const rename = file.path === createdPath ? { eState: { rename: "all" } } : {};
-    await app.workspace.getLeaf("tab").openFile(file, { active: true, state: { mode: "source" }, ...rename });
+    // already have given it its name and folder. Not opened when an
+    // after-action removed it or a script discarded it (Databridge's script
+    // after ESC, or when the record already had another note - it opens that one).
+    if (app.vault.getAbstractFileByPath(file.path)) {
+      const rename = file.path === createdPath ? { eState: { rename: "all" } } : {};
+      await app.workspace.getLeaf("tab").openFile(file, { active: true, state: { mode: "source" }, ...rename });
+    }
   }
 }
 
-module.exports = { setTypOfFile, setTypOfActiveNote, createNoteWithTyp, __test: { openTemplaterRun } };
+module.exports = { setTypOfFile, setTypOfActiveNote, createNoteWithTyp, discardIfUntouched, __test: { openTemplaterRun } };

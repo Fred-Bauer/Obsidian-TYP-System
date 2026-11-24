@@ -30,6 +30,7 @@ const {
 const { registerShortcutScripts } = require("./shortcut-scripts");
 const { clearInlineColors, allDocuments } = require("./typ-colors");
 const { registerDatabridgeIntegration } = require("./databridge-integration");
+const { discardIfUntouched } = require("./set-typ");
 
 module.exports = class TypSystemPlugin extends Plugin {
   async onload() {
@@ -306,6 +307,14 @@ module.exports = class TypSystemPlugin extends Plugin {
   // ESC.
   pickTypAndSubtyp(options) {
     return pickTypAndSubtypModal(this.app, this, options);
+  }
+
+  // For TYP.js: a new note a shortcut script discarded (ctx.discard) goes to
+  // the trash if it is still untouched - the rule of "New note with TYP" (see
+  // discardIfUntouched in set-typ.js). values: what TYP wrote. Resolves true
+  // when it was trashed.
+  discardIfUntouched(file, values) {
+    return discardIfUntouched(this.app, file, values);
   }
 
   // data: what loadData() returned, if the caller already has it (onload);

@@ -2664,7 +2664,7 @@ var require_bases = __commonJS({
 // src/set-typ.js
 var require_set_typ = __commonJS({
   "src/set-typ.js"(exports2, module2) {
-    var { Notice } = require("obsidian");
+    var { Notice, getFrontMatterInfo, parseYaml } = require("obsidian");
     var { editFrontmatter, editFrontmatterText } = require_frontmatter_text();
     var { normalizeGlobalOrder: normalizeGlobalOrder2, computeSortedKeys, orderedDefaultKeys } = require_frontmatter_sort();
     var { typKeyOf, TYP_PROPERTY: TYP_PROPERTY2, SUBTYP_PROPERTY: SUBTYP_PROPERTY2 } = require_typ_index();
@@ -2707,6 +2707,10 @@ var require_set_typ = __commonJS({
       return null;
     }
     async function resolveScriptShortcuts(plugin, file, { typ, subtyp, values, allowedKeys, existing }) {
+      let discardCalled = false;
+      const discard = () => {
+        discardCalled = true;
+      };
       const { app } = plugin;
       const shortcuts = plugin.getTypShortcuts(typ, { subtyp });
       const afterActions = [];
@@ -2734,7 +2738,7 @@ var require_set_typ = __commonJS({
         } else {
           try {
             const after = (fn) => afterActions.push({ name, fn });
-            const ctx = { typ, subtyp, key, values, after, args: shortcut.args };
+            const ctx = { typ, subtyp, key, values, after, args: shortcut.args, discard };
             const args = plugin.resolveShortcutArgs(shortcut.params, shortcut.args, { newFile: file, ctx, key });
             result = await script(run.tp, ...args);
           } catch (error) {
@@ -2760,7 +2764,7 @@ var require_set_typ = __commonJS({
       if (withoutTemplater.length > 0) {
         new Notice(`Script shortcuts need Templater \u2013 fallback values used for: ${withoutTemplater.join(", ")}.`);
       }
-      return { afterActions, run: run ?? null };
+      return { afterActions, run: run ?? null, discarded: () => discardCalled };
     }
     function blockKeys(plugin, typ, subtyp) {
       if (!typ) return /* @__PURE__ */ new Set();
@@ -2789,12 +2793,34 @@ var require_set_typ = __commonJS({
       const sorted = computeSortedKeys(keys, globalOrder, orderedDefaultKeys(plugin, typ, subtyp));
       if (!sorted.every((key, i) => key === keys[i])) doc.reorder(sorted);
     }
-    async function setTypOfFile(plugin, file, { typ, subtyp = null }) {
+    async function discardIfUntouched2(app, file, values) {
+      if (!app.vault.getAbstractFileByPath(file.path)) return false;
+      const text = await app.vault.read(file);
+      const info = getFrontMatterInfo(text);
+      if (text.slice(info.exists ? info.contentStart : 0).trim() !== "") return false;
+      let frontmatter = {};
+      if (info.exists) {
+        try {
+          frontmatter = parseYaml(info.frontmatter) ?? {};
+        } catch {
+          return false;
+        }
+      }
+      const blank = (value) => !hasValue(value) || Array.isArray(value) && value.every((v) => !hasValue(v));
+      for (const [key, value] of Object.entries(frontmatter)) {
+        const lower = key.toLowerCase();
+        if (lower === TYP_PROPERTY2.toLowerCase() || lower === SUBTYP_PROPERTY2.toLowerCase() || blank(value)) continue;
+        if (JSON.stringify(valueOf(values, key)) !== JSON.stringify(value)) return false;
+      }
+      await app.fileManager.trashFile(file);
+      return true;
+    }
+    async function setTypOfFile(plugin, file, { typ, subtyp = null }, { discardable = false } = {}) {
       const { app } = plugin;
       const values = plugin.getTypDefaults(typ, { file, subtyp });
       const allowedKeys = new Set(Object.keys(plugin.getTypDefaults(typ, { includeFloating: true, file, subtyp })));
       const existing = app.metadataCache.getFileCache(file)?.frontmatter ?? {};
-      const { afterActions, run } = await resolveScriptShortcuts(plugin, file, { typ, subtyp, values, allowedKeys, existing });
+      const { afterActions, run, discarded } = await resolveScriptShortcuts(plugin, file, { typ, subtyp, values, allowedKeys, existing });
       try {
         const globalOrder = normalizeGlobalOrder2(plugin.settings.globalPropertyOrder);
         const { status } = await editFrontmatter(app, file, (doc) => applyTyp(plugin, doc, { typ, subtyp, values, globalOrder }));
@@ -2807,6 +2833,7 @@ var require_set_typ = __commonJS({
             new Notice(`After-action of Templater script "${name}" failed: ${error?.message ?? error}`);
           }
         }
+        if (discardable && discarded() && await discardIfUntouched2(app, file, values)) return "discarded";
         return status;
       } finally {
         await run?.end();
@@ -2845,14 +2872,16 @@ var require_set_typ = __commonJS({
       const file = await createUntitledNote(app, folder, initial);
       const createdPath = file.path;
       try {
-        const status = await setTypOfFile(plugin, file, choice);
+        const status = await setTypOfFile(plugin, file, choice, { discardable: true });
         if (status === "skipped") skippedNotice(file);
       } finally {
-        const rename = file.path === createdPath ? { eState: { rename: "all" } } : {};
-        await app.workspace.getLeaf("tab").openFile(file, { active: true, state: { mode: "source" }, ...rename });
+        if (app.vault.getAbstractFileByPath(file.path)) {
+          const rename = file.path === createdPath ? { eState: { rename: "all" } } : {};
+          await app.workspace.getLeaf("tab").openFile(file, { active: true, state: { mode: "source" }, ...rename });
+        }
       }
     }
-    module2.exports = { setTypOfFile, setTypOfActiveNote, createNoteWithTyp, __test: { openTemplaterRun } };
+    module2.exports = { setTypOfFile, setTypOfActiveNote, createNoteWithTyp, discardIfUntouched: discardIfUntouched2, __test: { openTemplaterRun } };
   }
 });
 
@@ -7917,6 +7946,7 @@ var {
 var { registerShortcutScripts } = require_shortcut_scripts();
 var { clearInlineColors, allDocuments } = require_typ_colors();
 var { registerDatabridgeIntegration } = require_databridge_integration();
+var { discardIfUntouched } = require_set_typ();
 module.exports = class TypSystemPlugin extends Plugin {
   async onload() {
     const data = await this.loadData();
@@ -8127,6 +8157,13 @@ module.exports = class TypSystemPlugin extends Plugin {
   // ESC.
   pickTypAndSubtyp(options) {
     return pickTypAndSubtypModal(this.app, this, options);
+  }
+  // For TYP.js: a new note a shortcut script discarded (ctx.discard) goes to
+  // the trash if it is still untouched - the rule of "New note with TYP" (see
+  // discardIfUntouched in set-typ.js). values: what TYP wrote. Resolves true
+  // when it was trashed.
+  discardIfUntouched(file, values) {
+    return discardIfUntouched(this.app, file, values);
   }
   // data: what loadData() returned, if the caller already has it (onload);
   // without it (onExternalSettingsChange) data.json is read here.

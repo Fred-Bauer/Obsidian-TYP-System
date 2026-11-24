@@ -10,7 +10,8 @@ const { setTypOfFile, createNoteWithTyp, __test } = require("../src/set-typ.js")
 // A vault in a Map, a Templater with its pending-task set, and a script
 // shortcut "fill" on Vorname whose after-action moves the note to `moveTo`
 // (null = leaves it where it is).
-function fakeApp({ moveTo = null, createdContent = null } = {}) {
+function fakeApp({ moveTo = null, createdContent = null, trash = false, discard = false, typed = null } = {}) {
+  const trashed = [];
   const files = new Map();
   const pending = new Set();
   const ended = [];
@@ -26,9 +27,14 @@ function fakeApp({ moveTo = null, createdContent = null } = {}) {
         files.set(file.path, fn(files.get(file.path) ?? ""));
       },
       getAbstractFileByPath: (path) => (files.has(path) ? fileAt(path) : null),
+      read: async (file) => files.get(file.path) ?? "",
     },
     fileManager: {
       getNewFileParent: () => ({ path: "Inbox", isRoot: () => false }),
+      trashFile: async (file) => {
+        trashed.push(file.path);
+        files.delete(file.path);
+      },
       renameFile: async (file, path) => {
         files.set(path, files.get(file.path));
         files.delete(file.path);
@@ -55,6 +61,9 @@ function fakeApp({ moveTo = null, createdContent = null } = {}) {
                 user: {
                   fill: async (tp, newFile, ctx) => {
                     if (moveTo) ctx.after(() => app.fileManager.renameFile(newFile, moveTo));
+                    if (trash) ctx.after(async () => void files.delete(newFile.path));
+                    if (typed !== null) ctx.after(async () => void files.set(newFile.path, files.get(newFile.path) + typed));
+                    if (discard) ctx.discard();
                     return null;
                   },
                 },
@@ -65,7 +74,7 @@ function fakeApp({ moveTo = null, createdContent = null } = {}) {
       },
     },
   };
-  return { app, files, pending, ended, opened };
+  return { app, files, pending, ended, opened, trashed };
 }
 
 function fakePlugin(app) {
@@ -123,6 +132,34 @@ describe("New note with TYP", () => {
     await createNoteWithTyp(fakePlugin(app));
     assert.deepEqual(opened, [{ path: "Kontakte/Anna Alpha.md", state: { active: true, state: { mode: "source" } } }]);
     assert.equal(pending.size, 0);
+  });
+
+  test("removed by an after-action (Databridge's script trashed it): not opened", async () => {
+    const { app, opened, pending } = fakeApp({ trash: true });
+    await createNoteWithTyp(fakePlugin(app));
+    assert.deepEqual(opened, []);
+    assert.equal(pending.size, 0);
+  });
+
+  // Databridge's script after ESC: ctx.discard() - the untouched new note is trashed, not opened.
+  test("discarded by a script: trashed after the after-actions while untouched, not opened; with own text it stays", async () => {
+    const { app, opened, pending, trashed } = fakeApp({ discard: true });
+    await createNoteWithTyp(fakePlugin(app));
+    assert.deepEqual(trashed, ["Inbox/Untitled.md"]);
+    assert.deepEqual(opened, []);
+    assert.equal(pending.size, 0);
+    const kept = fakeApp({ discard: true, typed: "Own text\n" });
+    await createNoteWithTyp(fakePlugin(kept.app));
+    assert.deepEqual(kept.trashed, []);
+    assert.equal(kept.opened.length, 1);
+  });
+
+  test("Set TYP of a note (not just created): discard() does nothing", async () => {
+    const { app, files, trashed } = fakeApp({ discard: true });
+    files.set("Inbox/Old.md", "");
+    const status = await setTypOfFile(fakePlugin(app), { path: "Inbox/Old.md", basename: "Old" }, { typ: "KONTAKT", subtyp: null });
+    assert.equal(status, "changed");
+    assert.deepEqual(trashed, []);
   });
 
   test("frontmatter that can't be written without losing comments: a notice, still opened", async () => {

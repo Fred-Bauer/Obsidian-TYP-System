@@ -249,8 +249,9 @@ The script uses this API on `app.plugins.plugins["typ-system"]`:
 
 Applies to script shortcuts run by the plugin's commands and by TYP.js alike.
 
-- `ctx = { typ, subtyp, key, values, after, args }`: `values` are the defaults resolved so far (scripts run in order), `args` the typed arguments
+- `ctx = { typ, subtyp, key, values, after, args, discard }`: `values` are the defaults resolved so far (scripts run in order), `args` the typed arguments
 - `after(fn)` queues an action that runs after the frontmatter is written, in order - for side effects like renaming the file (`quelleEditName`)
+- `discard()` marks a **new** note as not wanted (Databridge's `databridge.js` after ESC, or when the record already had another note): after the write and the `after` actions it goes to the trash (Obsidian's *Deleted files* setting) if it is still untouched – a blank body, every property TYP/SUBTYP, empty or the value TYP wrote. A new note is the one "New note with TYP" just created (not opened then), or in TYP.js a note that was empty when it started; an existing note is never discarded. TYP.js calls the plugin's `discardIfUntouched(file, values)` for it
 - A single return value becomes the property's value; a plain object can also fill other empty properties of the TYP
 - A script isn't run if the property already has a value; a missing or failing script shows a notice and the fallback is used
 

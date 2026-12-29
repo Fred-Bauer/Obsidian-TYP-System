@@ -5,7 +5,7 @@ require("./setup");
 const { describe, test, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { Notice } = require("obsidian");
-const { setTypOfFile, createNoteWithTyp, __test } = require("../src/set-typ.js");
+const { setTypOfFile, createNoteWithTyp, noteCommands, __test } = require("../src/set-typ.js");
 
 // A vault in a Map, a Templater with its pending-task set, and a script
 // shortcut "fill" on Vorname whose after-action moves the note to `moveTo`
@@ -166,6 +166,26 @@ describe("New note with TYP", () => {
     const { app, opened } = fakeApp({ createdContent: "---\n# c\n{b: 1, a: 2}\n---\n" });
     await createNoteWithTyp(fakePlugin(app));
     assert.deepEqual(Notice.messages, ['TYP of "Untitled" couldn\'t be set without losing comments in its frontmatter.']);
+    assert.equal(opened.length, 1);
+  });
+});
+
+describe("A command per TYP", () => {
+  test("one for every TYP and Subtyp that is manually creatable", () => {
+    const settings = {
+      typs: ["NOTIZ", "MEDIA", "EXTERN"],
+      typManual: { EXTERN: false },
+      typSubtyps: { MEDIA: { Film: {}, Alt: { manual: false } } },
+    };
+    const commands = noteCommands(settings);
+    assert.deepEqual([...commands].map(([id, c]) => id + " = " + c.name), ["new-note/NOTIZ = New NOTIZ", "new-note/MEDIA = New MEDIA", "new-note/MEDIA/Film = New MEDIA / Film"]);
+    assert.deepEqual(commands.get("new-note/MEDIA/Film").choice, { typ: "MEDIA", subtyp: "Film" });
+  });
+
+  test("createNoteWithTyp with a choice asks nothing", async () => {
+    const { app, opened } = fakeApp();
+    const plugin = Object.assign(fakePlugin(app), { pickTypAndSubtyp: () => assert.fail("no picker") });
+    await createNoteWithTyp(plugin, { typ: "KONTAKT", subtyp: null });
     assert.equal(opened.length, 1);
   });
 });

@@ -124,10 +124,11 @@ The flow follows the TYP-List's Subtyp display (header button, see [TYP-List](#t
 
 ## Setting a note's TYP
 
-Two commands give a note its TYP without any script of your own:
+These commands give a note its TYP without any script of your own:
 
 - **"Set TYP of active note"** (only with a Markdown note open): TYP-Picker (TYP or Subtyp, see above), then the note gets its TYP-Frontmatter. Notice *"TYP of "X" set to TERMIN / Arzt."*
 - **"New note with TYP"**: TYP-Picker first, then a new note like Obsidian's "New note" – in the folder of *Settings → Files and links → Default location for new notes*, named *Untitled* (*Untitled 1*, … if taken; in Obsidian's language), opened in a new tab with the title selected for renaming – unless a script shortcut's `ctx.after` action already renamed or moved it (Databridge filling the note from a record), then it opens without the rename field. ESC in the picker creates nothing. The note is created with `TYP`/`SUBTYP` already in it, so a Templater "trigger on new file creation" that runs TYP.js with `skipIfNotEmpty` leaves it alone
+- **"New PROJEKT", "New MEDIA / Film", …**: one command for every TYP and Subtyp that is *Manually creatable*, made and removed along with them. The same as "New note with TYP" without the picker, so each can have its own hotkey. After renaming a TYP the hotkey has to be set again
 
 What happens to the note (the same in both, and what a [Templater script](#templater-setup-optional) should do as well):
 

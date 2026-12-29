@@ -1,6 +1,6 @@
 const { Plugin } = require("obsidian");
 const { DEFAULT_SETTINGS, TypSystemSettingTab } = require("./settings");
-const { registerCommands } = require("./commands");
+const { registerCommands, syncNoteCommands } = require("./commands");
 const { registerTypPane, sortTypsByMode, DEFAULT_SORT_ORDER } = require("./typ-pane");
 const { TypIndex, setCanonicalProperty, deleteProperty, TYP_PROPERTY, SUBTYP_PROPERTY } = require("./typ-index");
 const { getSubtyp, getSubtypNames, isSubtypManual } = require("./subtyps");
@@ -343,6 +343,7 @@ module.exports = class TypSystemPlugin extends Plugin {
   // before the await, so a caller that doesn't await still counts at once.
   async saveSettings() {
     this.settingsRevision = (this.settingsRevision ?? 0) + 1;
+    syncNoteCommands(this);
     await this.saveData(this.settings);
   }
 
@@ -354,6 +355,7 @@ module.exports = class TypSystemPlugin extends Plugin {
     // Invalidates a pending undo: its snapshot predates the synced settings.
     this.settingsRevision = (this.settingsRevision ?? 0) + 1;
     await this.loadSettings();
+    syncNoteCommands(this);
     this.refreshTypColors();
   }
 };

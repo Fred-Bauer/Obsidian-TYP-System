@@ -2,6 +2,7 @@ const { Notice, getFrontMatterInfo, parseYaml } = require("obsidian");
 const { editFrontmatter, editFrontmatterText } = require("./frontmatter-text");
 const { normalizeGlobalOrder, computeSortedKeys, orderedDefaultKeys } = require("./frontmatter-sort");
 const { typKeyOf, TYP_PROPERTY, SUBTYP_PROPERTY } = require("./typ-index");
+const { getSubtypNames, isSubtypManual } = require("./subtyps");
 
 /* ============================================================
  * Setting a note's TYP without a Templater script
@@ -330,9 +331,11 @@ async function createUntitledNote(app, folder, content) {
 // Command "New note with TYP": TYP and Subtyp first, then the note in the
 // folder of Obsidian's "Default location for new notes", the same TYP logic as
 // for the active note, and finally it opens with its title selected for
-// renaming - like Obsidian's "New note".
-async function createNoteWithTyp(plugin) {
-  const choice = await plugin.pickTypAndSubtyp({ includeManualOff: false });
+// renaming - like Obsidian's "New note". choice: { typ, subtyp } for the
+// commands of a single TYP (see syncNoteCommands in commands.js), which skip
+// the picker.
+async function createNoteWithTyp(plugin, choice = null) {
+  choice ??= await plugin.pickTypAndSubtyp({ includeManualOff: false });
   if (!choice) return;
   const { app } = plugin;
 
@@ -364,4 +367,20 @@ async function createNoteWithTyp(plugin) {
   }
 }
 
-module.exports = { setTypOfFile, setTypOfActiveNote, createNoteWithTyp, discardIfUntouched, __test: { openTemplaterRun } };
+// One command per TYP and per Subtyp that is manually creatable, "New PROJEKT"
+// or "New MEDIA / Film": "New note with TYP" without the picker, for hotkeys
+// and buttons. id -> { name, choice }; the id holds the names as they are, so
+// a renamed TYP is a new command and loses its hotkey.
+function noteCommands(settings) {
+  const commands = new Map();
+  const add = (typ, subtyp) => commands.set(["new-note", typ, subtyp].filter(Boolean).join("/"), { name: `New ${typLabel(typ, subtyp)}`, choice: { typ, subtyp } });
+  for (const typ of settings.typs) {
+    if (settings.typManual?.[typ] !== false) add(typ, null);
+    for (const subtyp of getSubtypNames(settings, typ)) {
+      if (isSubtypManual(settings, typ, subtyp)) add(typ, subtyp);
+    }
+  }
+  return commands;
+}
+
+module.exports = { setTypOfFile, setTypOfActiveNote, createNoteWithTyp, noteCommands, discardIfUntouched, __test: { openTemplaterRun } };

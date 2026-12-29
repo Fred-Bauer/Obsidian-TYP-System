@@ -1,7 +1,7 @@
 const { Notice } = require("obsidian");
 const { runFrontmatterSort, sortSingleFileFrontmatter } = require("./frontmatter-sort");
 const { isBasesEnabled, createBaseCommand, activeBaseView, updateActiveView } = require("./bases");
-const { setTypOfActiveNote, createNoteWithTyp } = require("./set-typ");
+const { setTypOfActiveNote, createNoteWithTyp, noteCommands } = require("./set-typ");
 
 // Obsidian neither awaits a command callback (or a menu item's onClick) nor
 // catches its errors, so an exception would vanish into the console. These
@@ -16,7 +16,21 @@ const runOrReportError = (label, fn) => async () => {
   }
 };
 
+// Brings the commands "New <TYP>" (noteCommands in set-typ.js) in line with
+// the settings. Called on load and after every change of the settings.
+function syncNoteCommands(plugin) {
+  const before = plugin.noteCommands ?? new Map();
+  const now = noteCommands(plugin.settings);
+  for (const id of before.keys()) if (!now.has(id)) plugin.removeCommand(id);
+  for (const [id, { name, choice }] of now) {
+    if (before.has(id)) continue;
+    plugin.addCommand({ id, name, icon: "file-plus-2", callback: runOrReportError(name, () => createNoteWithTyp(plugin, choice)) });
+  }
+  plugin.noteCommands = now;
+}
+
 function registerCommands(plugin) {
+  syncNoteCommands(plugin);
 
   // TYP of a note without a Templater script of one's own, see set-typ.js.
   plugin.addCommand({
@@ -111,4 +125,4 @@ function registerCommands(plugin) {
 
 }
 
-module.exports = { registerCommands, runOrReportError };
+module.exports = { registerCommands, syncNoteCommands, runOrReportError };

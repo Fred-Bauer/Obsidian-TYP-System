@@ -2668,6 +2668,7 @@ var require_set_typ = __commonJS({
     var { editFrontmatter, editFrontmatterText } = require_frontmatter_text();
     var { normalizeGlobalOrder: normalizeGlobalOrder2, computeSortedKeys, orderedDefaultKeys } = require_frontmatter_sort();
     var { typKeyOf, TYP_PROPERTY: TYP_PROPERTY2, SUBTYP_PROPERTY: SUBTYP_PROPERTY2 } = require_typ_index();
+    var { getSubtypNames: getSubtypNames2, isSubtypManual: isSubtypManual2 } = require_subtyps();
     var hasValue = (value) => value !== void 0 && value !== null && value !== "";
     var isPatch = (value) => value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
     function valueOf(object, name) {
@@ -2860,8 +2861,8 @@ var require_set_typ = __commonJS({
       for (let i = 1; app.vault.getAbstractFileByPath(path); i++) path = `${prefix}Untitled ${i}.md`;
       return app.vault.create(path, content);
     }
-    async function createNoteWithTyp(plugin) {
-      const choice = await plugin.pickTypAndSubtyp({ includeManualOff: false });
+    async function createNoteWithTyp(plugin, choice = null) {
+      choice ?? (choice = await plugin.pickTypAndSubtyp({ includeManualOff: false }));
       if (!choice) return;
       const { app } = plugin;
       const folder = app.fileManager.getNewFileParent(app.workspace.getActiveFile()?.path ?? "");
@@ -2881,7 +2882,18 @@ var require_set_typ = __commonJS({
         }
       }
     }
-    module2.exports = { setTypOfFile, setTypOfActiveNote, createNoteWithTyp, discardIfUntouched: discardIfUntouched2, __test: { openTemplaterRun } };
+    function noteCommands(settings) {
+      const commands = /* @__PURE__ */ new Map();
+      const add = (typ, subtyp) => commands.set(["new-note", typ, subtyp].filter(Boolean).join("/"), { name: `New ${typLabel(typ, subtyp)}`, choice: { typ, subtyp } });
+      for (const typ of settings.typs) {
+        if (settings.typManual?.[typ] !== false) add(typ, null);
+        for (const subtyp of getSubtypNames2(settings, typ)) {
+          if (isSubtypManual2(settings, typ, subtyp)) add(typ, subtyp);
+        }
+      }
+      return commands;
+    }
+    module2.exports = { setTypOfFile, setTypOfActiveNote, createNoteWithTyp, noteCommands, discardIfUntouched: discardIfUntouched2, __test: { openTemplaterRun } };
   }
 });
 
@@ -2891,7 +2903,7 @@ var require_commands = __commonJS({
     var { Notice } = require("obsidian");
     var { runFrontmatterSort, sortSingleFileFrontmatter } = require_frontmatter_sort();
     var { isBasesEnabled, createBaseCommand, activeBaseView, updateActiveView } = require_bases();
-    var { setTypOfActiveNote, createNoteWithTyp } = require_set_typ();
+    var { setTypOfActiveNote, createNoteWithTyp, noteCommands } = require_set_typ();
     var runOrReportError = (label, fn) => async () => {
       try {
         await fn();
@@ -2900,7 +2912,18 @@ var require_commands = __commonJS({
         new Notice(`${label} failed: ${error.message}`);
       }
     };
+    function syncNoteCommands2(plugin) {
+      const before = plugin.noteCommands ?? /* @__PURE__ */ new Map();
+      const now = noteCommands(plugin.settings);
+      for (const id of before.keys()) if (!now.has(id)) plugin.removeCommand(id);
+      for (const [id, { name, choice }] of now) {
+        if (before.has(id)) continue;
+        plugin.addCommand({ id, name, icon: "file-plus-2", callback: runOrReportError(name, () => createNoteWithTyp(plugin, choice)) });
+      }
+      plugin.noteCommands = now;
+    }
     function registerCommands2(plugin) {
+      syncNoteCommands2(plugin);
       plugin.addCommand({
         id: "set-typ-of-active-note",
         name: "Set TYP of active note",
@@ -2974,7 +2997,7 @@ var require_commands = __commonJS({
         }
       });
     }
-    module2.exports = { registerCommands: registerCommands2, runOrReportError };
+    module2.exports = { registerCommands: registerCommands2, syncNoteCommands: syncNoteCommands2, runOrReportError };
   }
 });
 
@@ -7916,7 +7939,7 @@ var require_databridge_integration = __commonJS({
 // src/main.js
 var { Plugin } = require("obsidian");
 var { DEFAULT_SETTINGS, TypSystemSettingTab } = require_settings();
-var { registerCommands } = require_commands();
+var { registerCommands, syncNoteCommands } = require_commands();
 var { registerTypPane, sortTypsByMode, DEFAULT_SORT_ORDER } = require_typ_pane();
 var { TypIndex, setCanonicalProperty, deleteProperty, TYP_PROPERTY, SUBTYP_PROPERTY } = require_typ_index();
 var { getSubtyp, getSubtypNames, isSubtypManual } = require_subtyps();
@@ -8181,6 +8204,7 @@ module.exports = class TypSystemPlugin extends Plugin {
   // before the await, so a caller that doesn't await still counts at once.
   async saveSettings() {
     this.settingsRevision = (this.settingsRevision ?? 0) + 1;
+    syncNoteCommands(this);
     await this.saveData(this.settings);
   }
   // Called when data.json changes from outside, in practice through Obsidian
@@ -8190,6 +8214,7 @@ module.exports = class TypSystemPlugin extends Plugin {
   async onExternalSettingsChange() {
     this.settingsRevision = (this.settingsRevision ?? 0) + 1;
     await this.loadSettings();
+    syncNoteCommands(this);
     this.refreshTypColors();
   }
 };
